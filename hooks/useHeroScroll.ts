@@ -3,6 +3,7 @@
 import { useEffect, type RefObject } from "react";
 import { getGsap } from "@/lib/gsap";
 import { scrollStore } from "@/lib/scroll-store";
+import type { HeroFrameSequenceHandle } from "@/components/hero/HeroFrameSequence";
 import {
   SCENES,
   HERO_FRACTION,
@@ -11,7 +12,7 @@ import {
 
 interface Args {
   pinRef: RefObject<HTMLDivElement | null>;
-  videoRef: RefObject<HTMLVideoElement | null>;
+  frameRef: RefObject<HeroFrameSequenceHandle | null>;
   foldRef: RefObject<HTMLDivElement | null>;
   bgRef: RefObject<HTMLDivElement | null>;
   canvasWrapRef: RefObject<HTMLDivElement | null>;
@@ -26,14 +27,18 @@ const BUBBLE_FRACTION = 1 - HERO_FRACTION;
 const bubbleAt = (f: number) => HERO_FRACTION + f * BUBBLE_FRACTION;
 
 /**
- * A single pinned section, a single ScrollTrigger: the hero video scrubs
- * through the footage, then — without unpinning — the very same video
+ * A single pinned section, a single ScrollTrigger: the hero frame sequence
+ * scrubs through the footage, then — without unpinning — the very same
  * element folds inward into the procedural bubble, which expands into the
- * next section. There is no second "frozen" video and no unpin/repin seam.
+ * next section. There is no second "frozen" clone and no unpin/repin seam.
+ *
+ * The footage itself is drawn frame-by-frame to a <canvas> (see
+ * HeroFrameSequence / lib/hero-frames.ts) rather than scrubbed on a <video>,
+ * which is what makes this reliable on mobile.
  */
 export function useHeroScroll({
   pinRef,
-  videoRef,
+  frameRef,
   foldRef,
   bgRef,
   canvasWrapRef,
@@ -42,29 +47,22 @@ export function useHeroScroll({
   scrollCueRef,
 }: Args) {
   useEffect(() => {
-    const video = videoRef.current;
+    const frame = frameRef.current;
     const pin = pinRef.current;
     const fold = foldRef.current;
     const bg = bgRef.current;
     const canvasWrap = canvasWrapRef.current;
     const nav = navWrapRef.current;
-    if (!video || !pin || !fold || !bg || !canvasWrap) return;
+    if (!frame || !pin || !fold || !bg || !canvasWrap) return;
 
     const { gsap } = getGsap();
     const prefersReduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
-    let retryingUnlock = false;
 
     const ctx = gsap.context(() => {
-      video.muted = true;
-      video.playsInline = true;
-      video.setAttribute("muted", "");
-      video.setAttribute("playsinline", "");
-
       if (prefersReduced) {
-        video.loop = true;
-        video.play().catch(() => {});
+        frame.playLoop();
         const first = sceneRefs.current?.[0];
         if (first)
           gsap.set(first, { opacity: 1, y: 0, rotationX: 0, z: 0 });
@@ -73,25 +71,6 @@ export function useHeroScroll({
         gsap.set(canvasWrap, { opacity: 0 });
         return;
       }
-
-      // Mobile Safari/Chrome won't actually buffer/decode video frames for
-      // currentTime scrubbing until playback has started at least once —
-      // on data-saving connections `preload="auto"` alone is often ignored.
-      // A muted+playsinline video is allowed to autoplay without a user
-      // gesture, so we kick it off and pause immediately on the next frame;
-      // this "unlocks" frame decoding for the scroll-driven scrubbing below.
-      const unlock = async () => {
-        try {
-          await video.play();
-        } catch {
-          // Autoplay was blocked (e.g. low-power mode); the first scroll
-          // frame below will retry via a muted play/pause as a fallback.
-        } finally {
-          video.pause();
-          video.currentTime = 0;
-        }
-      };
-      void unlock();
 
       sceneRefs.current?.forEach((el, i) => {
         if (!el) return;
@@ -133,28 +112,10 @@ export function useHeroScroll({
             if (overall <= HERO_FRACTION) {
               const heroLocal = overall / HERO_FRACTION;
               scrollStore.videoProgress = heroLocal;
-              if (video.duration && isFinite(video.duration)) {
-                video.currentTime = heroLocal * video.duration;
-              } else if (
-                video.readyState < video.HAVE_METADATA &&
-                !retryingUnlock
-              ) {
-                // Autoplay was likely blocked and the unlock above never
-                // ran (readyState stuck at 0 with no duration). Retry once
-                // the user starts scrolling, which itself counts as a user
-                // gesture on browsers that require one.
-                retryingUnlock = true;
-                video
-                  .play()
-                  .then(() => video.pause())
-                  .catch(() => {})
-                  .finally(() => {
-                    retryingUnlock = false;
-                  });
-              }
-            } else if (video.duration && isFinite(video.duration)) {
+              frame.setProgress(heroLocal);
+            } else {
               // Hold on the final frame throughout the bubble phase.
-              video.currentTime = video.duration;
+              frame.setProgress(1);
             }
             if (scrollCueRef.current) {
               gsap.set(scrollCueRef.current, {
@@ -297,7 +258,7 @@ export function useHeroScroll({
     return () => ctx.revert();
   }, [
     pinRef,
-    videoRef,
+    frameRef,
     foldRef,
     bgRef,
     canvasWrapRef,

@@ -54,10 +54,13 @@ export function useHeroScroll({
     const prefersReduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
+    let retryingUnlock = false;
 
     const ctx = gsap.context(() => {
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute("muted", "");
+      video.setAttribute("playsinline", "");
 
       if (prefersReduced) {
         video.loop = true;
@@ -71,7 +74,24 @@ export function useHeroScroll({
         return;
       }
 
-      video.pause();
+      // Mobile Safari/Chrome won't actually buffer/decode video frames for
+      // currentTime scrubbing until playback has started at least once —
+      // on data-saving connections `preload="auto"` alone is often ignored.
+      // A muted+playsinline video is allowed to autoplay without a user
+      // gesture, so we kick it off and pause immediately on the next frame;
+      // this "unlocks" frame decoding for the scroll-driven scrubbing below.
+      const unlock = async () => {
+        try {
+          await video.play();
+        } catch {
+          // Autoplay was blocked (e.g. low-power mode); the first scroll
+          // frame below will retry via a muted play/pause as a fallback.
+        } finally {
+          video.pause();
+          video.currentTime = 0;
+        }
+      };
+      void unlock();
 
       sceneRefs.current?.forEach((el, i) => {
         if (!el) return;
@@ -115,6 +135,22 @@ export function useHeroScroll({
               scrollStore.videoProgress = heroLocal;
               if (video.duration && isFinite(video.duration)) {
                 video.currentTime = heroLocal * video.duration;
+              } else if (
+                video.readyState < video.HAVE_METADATA &&
+                !retryingUnlock
+              ) {
+                // Autoplay was likely blocked and the unlock above never
+                // ran (readyState stuck at 0 with no duration). Retry once
+                // the user starts scrolling, which itself counts as a user
+                // gesture on browsers that require one.
+                retryingUnlock = true;
+                video
+                  .play()
+                  .then(() => video.pause())
+                  .catch(() => {})
+                  .finally(() => {
+                    retryingUnlock = false;
+                  });
               }
             } else if (video.duration && isFinite(video.duration)) {
               // Hold on the final frame throughout the bubble phase.

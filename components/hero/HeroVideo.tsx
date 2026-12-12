@@ -8,9 +8,12 @@ const HeroVideo = forwardRef<HTMLVideoElement>(function HeroVideo(_, ref) {
       <video
         ref={ref}
         className="h-full w-full object-cover"
+        style={{ WebkitTransform: "translateZ(0)", transform: "translateZ(0)" }}
         src="/hero.mp4"
         muted
+        autoPlay
         playsInline
+        webkit-playsinline="true"
         preload="auto"
         aria-hidden="true"
       />
